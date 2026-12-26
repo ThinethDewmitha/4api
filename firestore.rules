@@ -1,0 +1,151 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global safety net — default deny all unmatched paths
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() > 0 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isAdmin() {
+      return isVerified() && (
+        request.auth.token.email == 'thinethdewmitha0@gmail.com'
+        || exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isValidUser(data) {
+      return data.uid is string && data.uid.size() > 0 && data.uid.size() <= 128
+        && data.uid.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 200
+        && data.phone is string && data.phone.size() <= 40
+        && data.address is string && data.address.size() <= 300
+        && data.status is string && data.status in ['active', 'suspended']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidProject(data) {
+      return data.ownerId is string && data.ownerId.size() > 0 && data.ownerId.size() <= 128
+        && data.ownerId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.userName is string && data.userName.size() <= 120
+        && data.userEmail is string && data.userEmail.size() <= 200
+        && data.projectName is string && data.projectName.size() >= 1 && data.projectName.size() <= 180
+        && data.status is string && data.status in ['pending', 'reviewed', 'completed']
+        && data.specs is map && data.specs.size() <= 40
+        && data.aiAnalysis is map && data.aiAnalysis.size() <= 40
+        && data.estimate is map && data.estimate.size() <= 40
+        && data.photosMeta is list && data.photosMeta.size() <= 10
+        && (data.photosMeta.size() == 0 || data.photosMeta[0] is map)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // Trusted admin marker documents (managed server-side / console only)
+    match /admins/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+      allow create, update, delete: if false;
+    }
+
+    // Private user account profiles (PII isolated to owner or admin)
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+
+      allow create: if isValidId(userId)
+        && isVerified()
+        && isOwner(userId)
+        && incoming().keys().hasAll(['uid', 'name', 'email', 'phone', 'address', 'status', 'createdAt', 'updatedAt'])
+        && incoming().keys().hasOnly(['uid', 'name', 'email', 'phone', 'address', 'status', 'createdAt', 'updatedAt'])
+        && isValidUser(incoming())
+        && incoming().uid == request.auth.uid
+        && incoming().email == request.auth.token.email
+        && incoming().status == 'active'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isValidId(userId)
+        && isVerified()
+        && isValidUser(incoming())
+        && incoming().uid == existing().uid
+        && incoming().email == existing().email
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Action: owner edits profile info only
+          (isOwner(userId)
+            && incoming().status == existing().status
+            && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'phone', 'address', 'updatedAt']))
+          // Action: admin updates user status/profile
+          || (isAdmin()
+            && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'phone', 'address', 'status', 'updatedAt']))
+        );
+
+      allow delete: if isValidId(userId) && isAdmin();
+    }
+
+    // Saved construction blueprint projects
+    match /projects/{projectId} {
+      allow get: if isValidId(projectId) && (
+        (isSignedIn() && existing().ownerId == request.auth.uid)
+        || isAdmin()
+      );
+      allow list: if isAdmin() || (isSignedIn() && resource.data.ownerId == request.auth.uid);
+
+      allow create: if isValidId(projectId)
+        && isVerified()
+        && incoming().keys().hasAll(['ownerId', 'userName', 'userEmail', 'projectName', 'status', 'specs', 'aiAnalysis', 'estimate', 'photosMeta', 'createdAt', 'updatedAt'])
+        && incoming().keys().hasOnly(['ownerId', 'userName', 'userEmail', 'projectName', 'status', 'specs', 'aiAnalysis', 'estimate', 'photosMeta', 'createdAt', 'updatedAt'])
+        && isValidProject(incoming())
+        && incoming().ownerId == request.auth.uid
+        && incoming().status in ['pending', 'completed']
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isValidId(projectId)
+        && isVerified()
+        && isValidProject(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Action: owner edits non-terminal project
+          (existing().ownerId == request.auth.uid
+            && existing().status != 'completed'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['projectName', 'specs', 'aiAnalysis', 'estimate', 'photosMeta', 'status', 'updatedAt']))
+          // Action: admin updates project status or metadata
+          || (isAdmin()
+            && incoming().diff(existing()).affectedKeys().hasOnly(['projectName', 'specs', 'aiAnalysis', 'estimate', 'photosMeta', 'status', 'updatedAt']))
+        );
+
+      allow delete: if isValidId(projectId) && isVerified() && (
+        existing().ownerId == request.auth.uid || isAdmin()
+      );
+    }
+  }
+}

@@ -1,0 +1,8 @@
+{
+  "name": "BuildX AI",
+  "description": "AI-powered construction assistant. Upload site photos, get engineering blueprints, material estimates, and step-by-step building guides.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
